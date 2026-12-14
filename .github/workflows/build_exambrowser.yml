@@ -159,9 +159,8 @@ jobs:
           ls -l assets/logo.png
           dart run flutter_launcher_icons
 
-      - name: Configure Android Native
+      - name: Write Android MainActivity (Security Hardening)
         run: |
-          PKG_NAME="com.xcoding.exam_browser"
           PKG_PATH="android/app/src/main/kotlin/com/xcoding/exam_browser"
           mkdir -p $PKG_PATH
 
@@ -621,6 +620,8 @@ jobs:
           }
           EOF
 
+      - name: Configure Android Manifest & Gradle
+        run: |
           cp AndroidManifest_Strict.xml android/app/src/main/AndroidManifest.xml
           sed -i 's|android:label=".*"|android:label="${{ inputs.app_name }}"|g' android/app/src/main/AndroidManifest.xml || true
 
