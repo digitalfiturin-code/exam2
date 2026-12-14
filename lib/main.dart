@@ -264,9 +264,7 @@ class _ExamBrowserFinalState extends State<ExamBrowserFinal> with WidgetsBinding
           'X-MSAT-Auth-Token': secureToken,
         },
       ),
-    ).then((_) {
-      _isDialogOpen = false;
-    });
+    );
   }
 
   Future<void> _setupExamEnvironment() async {
@@ -370,15 +368,15 @@ class _ExamBrowserFinalState extends State<ExamBrowserFinal> with WidgetsBinding
     if (state == AppLifecycleState.resumed) {
       SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
       if (Platform.isAndroid) {
-        const MethodChannel('com.xcoding.exam_browser/security').invokeMethod('reapplyFullscreen');
-        const MethodChannel('com.xcoding.exam_browser/security').invokeMethod('enableDnd');
+        const MethodChannel('com.xcoding.exam_browser/security').invokeMethod('reapplyFullscreen').catchError((_) {});
+        const MethodChannel('com.xcoding.exam_browser/security').invokeMethod('enableDnd').catchError((_) {});
       }
       _checkSplitScreen(); // Re-check on resume
       _runSecurityCheck(); // Re-check kiosk mode & security immediately
     }
     if (state == AppLifecycleState.inactive && Platform.isAndroid) {
       SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
-      const MethodChannel('com.xcoding.exam_browser/security').invokeMethod('reapplyFullscreen');
+      const MethodChannel('com.xcoding.exam_browser/security').invokeMethod('reapplyFullscreen').catchError((_) {});
     }
     if (isUrlSet && (state == AppLifecycleState.paused)) {
       _reportViolation("Aplikasi ditinggalkan (Home/Recent/Alt+Tab)");
@@ -787,9 +785,7 @@ class _ExamBrowserFinalState extends State<ExamBrowserFinal> with WidgetsBinding
           ),
         ),
       ),
-    ).then((_) {
-      _isDialogOpen = false;
-    });
+    );
   }
 
   @override
@@ -1035,9 +1031,7 @@ class _ExamBrowserFinalState extends State<ExamBrowserFinal> with WidgetsBinding
           ),
         ),
       ),
-    ).then((_) {
-      _isDialogOpen = false;
-    });
+    );
   }
 
   Widget _buildSetupScreen(double topPadding) {
@@ -1190,9 +1184,7 @@ class _ExamBrowserFinalState extends State<ExamBrowserFinal> with WidgetsBinding
           ),
         ),
       ),
-    ).then((_) {
-      _isDialogOpen = false;
-    });
+    );
   }
 
   Widget _buildErrorView() {
@@ -1248,9 +1240,7 @@ class _ExamBrowserFinalState extends State<ExamBrowserFinal> with WidgetsBinding
           ],
         ),
       ),
-    ).then((_) {
-      _isDialogOpen = false;
-    });
+    );
   }
 
   Widget _buildSecurityViolationOverlay() {
@@ -1421,9 +1411,7 @@ class _ExamBrowserFinalState extends State<ExamBrowserFinal> with WidgetsBinding
           ),
         ],
       ),
-    ).then((_) {
-      _isDialogOpen = false;
-    });
+    );
   }
 
   Widget _buildWebView2MissingScreen() {
@@ -1525,8 +1513,6 @@ class _ExamBrowserFinalState extends State<ExamBrowserFinal> with WidgetsBinding
           ),
         ),
       ),
-    ).then((_) {
-      _isDialogOpen = false;
-    });
+    );
   }
 }
