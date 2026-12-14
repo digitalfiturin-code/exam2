@@ -130,7 +130,10 @@ class _ExamBrowserFinalState extends State<ExamBrowserFinal> with WidgetsBinding
   
   // Security Layer
   double? initialAspectRatio;
+  double? initialPhysicalArea;
   bool isViolationReported = false;
+  bool _hasPromptedDnd = false;
+  bool _isDialogOpen = false;
   final String secureToken = 'TVNBVC1FWEFNLVNFQ1VSRS0yMDI2';
 
   // Audio State & Debounce Control
@@ -148,9 +151,23 @@ class _ExamBrowserFinalState extends State<ExamBrowserFinal> with WidgetsBinding
       _isAudioAlarmPlaying = false;
     });
 
+    _setupNativeSecurityListener();
     _setupExamEnvironment();
     _checkSavedUrl();
     _startSecurityChecks();
+  }
+
+  void _setupNativeSecurityListener() {
+    if (!Platform.isAndroid) return;
+    const platform = MethodChannel('com.xcoding.exam_browser/security');
+    platform.setMethodCallHandler((call) async {
+      if (call.method == 'onNativeSecurityViolation') {
+        if (!isUrlSet || _isDialogOpen) return;
+        final args = call.arguments as Map?;
+        final String reason = args?['reason']?.toString() ?? 'Pelanggaran Keamanan Terdeteksi';
+        _triggerSecurityBlocking(reason);
+      }
+    });
   }
 
   @override
@@ -247,7 +264,9 @@ class _ExamBrowserFinalState extends State<ExamBrowserFinal> with WidgetsBinding
           'X-MSAT-Auth-Token': secureToken,
         },
       ),
-    );
+    ).then((_) {
+      _isDialogOpen = false;
+    });
   }
 
   Future<void> _setupExamEnvironment() async {
@@ -277,13 +296,15 @@ class _ExamBrowserFinalState extends State<ExamBrowserFinal> with WidgetsBinding
           debugPrint("Brightness control error: $e");
         }
 
-        // === Kunci Volume di 40% & Nonaktifkan Tombol Volume (Android) ===
+        // === Kunci Volume di 40% & Aktifkan DND / Proteksi Layar Penuh (Android) ===
         if (Platform.isAndroid) {
           try {
             const platform = MethodChannel('com.xcoding.exam_browser/security');
+            await platform.invokeMethod('reapplyFullscreen');
             await platform.invokeMethod('setVolume');
+            await platform.invokeMethod('enableDnd');
           } catch (e) {
-            debugPrint("Volume lock error: $e");
+            debugPrint("Android setup error: $e");
           }
         }
       } else {
@@ -324,21 +345,23 @@ class _ExamBrowserFinalState extends State<ExamBrowserFinal> with WidgetsBinding
   void _checkSplitScreen() {
     if (!isUrlSet || isViolationReported) return;
 
-    final double currentAspectRatio =
-        WidgetsBinding.instance.platformDispatcher.views.first.physicalSize.aspectRatio;
+    final viewSize = WidgetsBinding.instance.platformDispatcher.views.first.physicalSize;
+    final double currentAspectRatio = viewSize.aspectRatio;
+    final double currentArea = viewSize.width * viewSize.height;
 
-    if (initialAspectRatio == null) {
+    if (initialAspectRatio == null || initialPhysicalArea == null) {
       initialAspectRatio = currentAspectRatio;
+      initialPhysicalArea = currentArea;
       return;
     }
 
-    // Jika keyboard sedang terbuka (viewInsets.bottom > 0), abaikan pengecekan
-    // karena keyboard akan merubah rasio layar secara signifikan.
+    // Jika keyboard sedang terbuka (viewInsets.bottom > 0), abaikan pengecekan aspect ratio
     if (MediaQuery.of(context).viewInsets.bottom > 0) return;
 
-    // Jika rasio berubah lebih dari 20%, anggap sebagai split screen
-    if ((currentAspectRatio - initialAspectRatio!).abs() > 0.20) {
-      _reportViolation("Layar terbagi (Split Screen)");
+    // Deteksi Split Screen (rasio berubah > 20%) ATAU Floating Window/Freeform (luas jendela menciut < 85%)
+    if ((currentAspectRatio - initialAspectRatio!).abs() > 0.20 ||
+        (initialPhysicalArea! > 0 && currentArea < initialPhysicalArea! * 0.85)) {
+      _triggerSecurityBlocking("Layar Terbagi (Split Screen) atau Jendela Mengambang (Floating Window)");
     }
   }
 
@@ -346,8 +369,16 @@ class _ExamBrowserFinalState extends State<ExamBrowserFinal> with WidgetsBinding
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+      if (Platform.isAndroid) {
+        const MethodChannel('com.xcoding.exam_browser/security').invokeMethod('reapplyFullscreen');
+        const MethodChannel('com.xcoding.exam_browser/security').invokeMethod('enableDnd');
+      }
       _checkSplitScreen(); // Re-check on resume
       _runSecurityCheck(); // Re-check kiosk mode & security immediately
+    }
+    if (state == AppLifecycleState.inactive && Platform.isAndroid) {
+      SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+      const MethodChannel('com.xcoding.exam_browser/security').invokeMethod('reapplyFullscreen');
     }
     if (isUrlSet && (state == AppLifecycleState.paused)) {
       _reportViolation("Aplikasi ditinggalkan (Home/Recent/Alt+Tab)");
@@ -452,9 +483,50 @@ class _ExamBrowserFinalState extends State<ExamBrowserFinal> with WidgetsBinding
   }
 
   void _startSecurityChecks() {
-    _securityCheckTimer = Timer.periodic(const Duration(seconds: 1), (timer) async {
+    _securityCheckTimer = Timer.periodic(const Duration(milliseconds: 500), (timer) async {
       await _runSecurityCheck();
     });
+  }
+
+  Future<void> _maybePromptDndPermission() async {
+    if (_hasPromptedDnd || !Platform.isAndroid || !mounted) return;
+    _hasPromptedDnd = true;
+    _isDialogOpen = true;
+    await showDialog(
+      context: context,
+      barrierDismissible: true,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: const Row(
+          children: [
+            Icon(Icons.notifications_off_rounded, color: Color(0xFF4F46E5)),
+            SizedBox(width: 10),
+            Expanded(child: Text('Blokir Notifikasi (DND)', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold))),
+          ],
+        ),
+        content: const Text(
+          'Agar notifikasi WA/SMS tidak muncul menutupi layar selama ujian berlangsung, aktifkan izin "Jangan Ganggu" untuk aplikasi ini.',
+          style: TextStyle(fontSize: 13),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Nanti', style: TextStyle(color: Colors.black54)),
+          ),
+          ElevatedButton(
+            onPressed: () async {
+              Navigator.pop(ctx);
+              try {
+                await const MethodChannel('com.xcoding.exam_browser/security').invokeMethod('openDndSettings');
+              } catch (_) {}
+            },
+            style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF4F46E5), foregroundColor: Colors.white),
+            child: const Text('Izinkan DND'),
+          ),
+        ],
+      ),
+    );
+    _isDialogOpen = false;
   }
 
   Future<void> _runSecurityCheck() async {
@@ -482,6 +554,14 @@ class _ExamBrowserFinalState extends State<ExamBrowserFinal> with WidgetsBinding
           final bool isDevOptionsEnabled = results['isDevOptionsEnabled'] ?? false;
           final bool isEmulator = results['isEmulator'] ?? false;
           final bool isHeadsetConnected = results['isHeadsetConnected'] ?? false;
+          final bool isFloatingOrMultiWindow = results['isFloatingOrMultiWindow'] ?? false;
+          final bool isWindowFocused = results['isWindowFocused'] ?? true;
+          final bool isObscuredOverlay = results['isObscuredOverlay'] ?? false;
+          final bool hasDndPermission = results['hasDndPermission'] ?? true;
+
+          if (!hasDndPermission && !_hasPromptedDnd) {
+            _maybePromptDndPermission();
+          }
 
           if (isDevOptionsEnabled) {
             _triggerSecurityBlocking("Opsi Pengembang (Developer Options) atau USB Debugging Aktif");
@@ -493,6 +573,18 @@ class _ExamBrowserFinalState extends State<ExamBrowserFinal> with WidgetsBinding
           }
           if (isHeadsetConnected) {
             _triggerSecurityBlocking("Earphone / Headphone (Bluetooth atau Kabel) Terhubung");
+            return;
+          }
+          if (isFloatingOrMultiWindow) {
+            _triggerSecurityBlocking("Mode Layar Terbagi / Jendela Mengambang (Floating Window) Terdeteksi");
+            return;
+          }
+          if (isObscuredOverlay) {
+            _triggerSecurityBlocking("Terdeteksi Aplikasi / Menu Melayang Menutupi Layar Ujian");
+            return;
+          }
+          if (!isWindowFocused && !_isDialogOpen) {
+            _triggerSecurityBlocking("Layar Kehilangan Fokus (Panel Notifikasi / Menu Melayang Terbuka)");
             return;
           }
         }
@@ -548,6 +640,7 @@ class _ExamBrowserFinalState extends State<ExamBrowserFinal> with WidgetsBinding
       }
     }
     final TextEditingController _passController = TextEditingController();
+    _isDialogOpen = true;
     showDialog(
       context: context,
       barrierDismissible: true,
@@ -639,6 +732,9 @@ class _ExamBrowserFinalState extends State<ExamBrowserFinal> with WidgetsBinding
                                   if (Platform.isWindows) {
                                     exit(0);
                                   } else {
+                                    try {
+                                      const MethodChannel('com.xcoding.exam_browser/security').invokeMethod('restoreDnd');
+                                    } catch (_) {}
                                     stopKioskMode().then((_) => SystemNavigator.pop());
                                   }
                                 }
@@ -666,7 +762,9 @@ class _ExamBrowserFinalState extends State<ExamBrowserFinal> with WidgetsBinding
           ),
         ),
       ),
-    );
+    ).then((_) {
+      _isDialogOpen = false;
+    });
   }
 
   void _openScanner() {
@@ -689,7 +787,9 @@ class _ExamBrowserFinalState extends State<ExamBrowserFinal> with WidgetsBinding
           ),
         ),
       ),
-    );
+    ).then((_) {
+      _isDialogOpen = false;
+    });
   }
 
   @override
@@ -935,7 +1035,9 @@ class _ExamBrowserFinalState extends State<ExamBrowserFinal> with WidgetsBinding
           ),
         ),
       ),
-    );
+    ).then((_) {
+      _isDialogOpen = false;
+    });
   }
 
   Widget _buildSetupScreen(double topPadding) {
@@ -1088,7 +1190,9 @@ class _ExamBrowserFinalState extends State<ExamBrowserFinal> with WidgetsBinding
           ),
         ),
       ),
-    );
+    ).then((_) {
+      _isDialogOpen = false;
+    });
   }
 
   Widget _buildErrorView() {
@@ -1144,7 +1248,9 @@ class _ExamBrowserFinalState extends State<ExamBrowserFinal> with WidgetsBinding
           ],
         ),
       ),
-    );
+    ).then((_) {
+      _isDialogOpen = false;
+    });
   }
 
   Widget _buildSecurityViolationOverlay() {
@@ -1315,7 +1421,9 @@ class _ExamBrowserFinalState extends State<ExamBrowserFinal> with WidgetsBinding
           ),
         ],
       ),
-    );
+    ).then((_) {
+      _isDialogOpen = false;
+    });
   }
 
   Widget _buildWebView2MissingScreen() {
@@ -1417,6 +1525,8 @@ class _ExamBrowserFinalState extends State<ExamBrowserFinal> with WidgetsBinding
           ),
         ),
       ),
-    );
+    ).then((_) {
+      _isDialogOpen = false;
+    });
   }
 }
